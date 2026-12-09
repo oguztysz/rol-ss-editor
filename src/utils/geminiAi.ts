@@ -1,4 +1,11 @@
 import { AISettings, ImageSlot } from '../types/editor';
+import {
+  ALLOWED_TONES,
+  buildLineFromStructured,
+  parseCharacterNames,
+  sanitizeSceneLines,
+  StructuredRPLine,
+} from './rpSanitizer';
 
 export function imageToResizedBase64(img: HTMLImageElement, maxDim = 1024): string {
   const offscreen = document.createElement('canvas');
@@ -115,6 +122,12 @@ export async function generateRPScenesWithGemini(
     ? `- Sahnede ${charList.length} karakter olduğu için her karede 5 ila 7 satır yaz. Karakterler kendi aralarında karşılıklı diyalog kursun, birbirlerinin sözlerine ve hareketlerine tepki versin. Ekranda görünen veya sahnede aktif olan tüm karakterlere dengeli rol dağıt.`
     : `- Her kare için tam olarak 4 veya 5 satır Türkçe roleplay chatlog metni yaz.`;
 
+  // Parantezli görünüm ipuçlarından arındırılmış karakter adları (doğrulama için)
+  const parsedNames = parseCharacterNames(aiSettings.charNames || '');
+  const knownNames = parsedNames.length > 0 ? parsedNames : [primaryChar];
+
+  const toneList = ALLOWED_TONES.map((t) => `"${t}"`).join(', ');
+
   const promptText = `Sen deneyimli bir Türkçe GTA:World / SAMP roleplay oyuncususun. Sana sırayla ${activeSlots.length} adet oyun içi ekran görüntüsü veriyorum.
 ${characterPromptBlock}
 ${sceneContext ? `Sahne Bağlamı / İpucu: "${sceneContext}"` : ''}
@@ -123,10 +136,17 @@ Görevin:
 1. Her fotoğraf karesindeki görsel detayları (karakterlerin duruşu, kıyafetleri, yüz ifadeleri, elindeki eşyalar, bulundukları mekan, hava/ışık, etraftaki nesneler) dikkatlice incele.
 2. Kareler arasında 1. kareden son kareye doğru mantıklı bir hikaye, diyalog akışı ve eylem devamlılığı kur.
 ${interactionRule}
-3. Format kurallarına birebir uy:
-   - Karakter eylemleri (/me) mutlaka "* Karakter Adı ..." şeklinde yıldız ve boşlukla başlasın.
-   - Çevre / atmosfer / durum betimlemeleri (/do) mutlaka "* Ortam betimlemesi... (( ${primaryChar} ))" formatında olsun.
-   - Karakter konuşmaları (IC) mutlaka "Karakter Adı (ses tonu): ..." veya "Karakter Adı: ..." formatında olsun (tırnak işareti kullanma, doğrudan cümleyi yaz).
+3. Her satırı AŞAĞIDAKİ ALANLARA sahip bir JSON nesnesi olarak ver. Satırın son halini (yıldız, isim, parantez, iki nokta) SEN KURMA, sistem otomatik kuracak:
+   - "type": "me" | "do" | "say"
+   - "speaker": satırı yazan karakterin adı. SADECE yukarıdaki karakter listesinden birebir biri olmalı.
+   - "tone": sadece type "say" için kullanılır. SADECE şu değerlerden biri olabilir: ${toneList}. Normal konuşma ise null yaz. BAŞKA HİÇBİR ton yazma.
+   - "text": satırın metni.
+
+Alan kuralları:
+   - type "me" (karakter eylemi): "text" karakter adını İÇERMEZ ve yıldız ile başlamaz; doğrudan eylemle başlar. Örn: "sağ elini paltosunun cebine sokarak çevreyi süzer." (Sistem başına "* ${primaryChar}" ekleyecek.)
+   - type "do" (ortam / durum betimlemesi): "text" yıldızsız, isimsiz ve "(( ))" etiketsiz yazılır. Örn: "Sokak lambasının cılız ışığı ıslak zemine vurmaktadır." (Sistem sonuna "(( ${primaryChar} ))" ekleyecek.)
+   - type "say" (karakter konuşması): "text" sadece söylenen cümledir. İsim, parantez, iki nokta veya tırnak işareti koyma.
+   - ASLA düşünce / iç ses yazma. "içinden konuşarak", "düşünerek", "iç sesiyle" gibi tonlar KESİNLİKLE YASAK. Karakterin düşüncesi gerekiyorsa bunu "me" veya "do" ile dışarıdan görünen bir davranış olarak anlat.
    - Renk kodu ({FFFFFF} vb.) yazma, sistem renkleri otomatik uygular.
    - Her satır tek bir cümle veya iki kısa cümlelik akıcı, doğal bir RP satırı olsun.
 
@@ -136,13 +156,15 @@ Yanıtı SADECE aşağıdaki JSON şemasında ver:
     {
       "slotIndex": 0,
       "lines": [
-        "* ${primaryChar} ...",
-        "* ... (( ${primaryChar} ))",
-        "${primaryChar} (sessizce): ..."
+        { "type": "me", "speaker": "${primaryChar}", "tone": null, "text": "sağ elini cebine sokarak çevreyi süzer." },
+        { "type": "do", "speaker": "${primaryChar}", "tone": null, "text": "Sokak lambasının ışığı ıslak zemine vurmaktadır." },
+        { "type": "say", "speaker": "${primaryChar}", "tone": "sessizce", "text": "Hazır mısın?" },
+        { "type": "say", "speaker": "${primaryChar}", "tone": null, "text": "Hadi gidelim." }
       ]
     }
   ]
 }`;
+
 
   const parts: any[] = [{ text: promptText }];
   activeSlots.forEach((item, i) => {
@@ -209,7 +231,24 @@ Yanıtı SADECE aşağıdaki JSON şemasında ver:
     .trim();
 
   const parsed = JSON.parse(cleanedJsonText);
-  return (parsed.scenes || []) as GeneratedSceneResult[];
+  const scenes = Array.isArray(parsed?.scenes) ? parsed.scenes : [];
+
+  // AI çıktısını doğrula: isimleri kodla kur, izinsiz tonları temizle.
+  return scenes.map((scene: any, i: number): GeneratedSceneResult => {
+    const slotIndex = typeof scene?.slotIndex === 'number' ? scene.slotIndex : i;
+    const rawLines: any[] = Array.isArray(scene?.lines) ? scene.lines : [];
+
+    // Yapılandırılmış satırları kur; düz metin (eski format) gelirse aynen yedek yola aktar.
+    const built = rawLines
+      .map((item) =>
+        item && typeof item === 'object'
+          ? buildLineFromStructured(item as StructuredRPLine, knownNames, primaryChar)
+          : String(item ?? '')
+      )
+      .filter((l): l is string => typeof l === 'string' && l.trim().length > 0);
+
+    return { slotIndex, lines: sanitizeSceneLines(built, knownNames) };
+  });
 }
 
 /**
@@ -266,6 +305,6 @@ export function buildQuickSmartRPDraft(
 
   return Array.from({ length: Math.max(1, slotCount) }, (_, idx) => ({
     slotIndex: idx,
-    lines: templates[idx % templates.length],
+    lines: sanitizeSceneLines(templates[idx % templates.length], hasSecond ? [char1, char2] : [char1]),
   }));
 }
