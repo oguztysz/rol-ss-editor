@@ -139,7 +139,7 @@ ${interactionRule}
 3. Her satırı AŞAĞIDAKİ ALANLARA sahip bir JSON nesnesi olarak ver. Satırın son halini (yıldız, isim, parantez, iki nokta) SEN KURMA, sistem otomatik kuracak:
    - "type": "me" | "do" | "say"
    - "speaker": satırı yazan karakterin adı. SADECE yukarıdaki karakter listesinden birebir biri olmalı.
-   - "tone": sadece type "say" için kullanılır. SADECE şu değerlerden biri olabilir: ${toneList}. Normal konuşma ise null yaz. BAŞKA HİÇBİR ton yazma.
+   - "tone": sadece type "say" için kullanılır. SADECE şu iki değerden biri olabilir: ${toneList}. Normal konuşma ise null yaz (çoğu satır null olmalı). BAŞKA HİÇBİR ton yazma: "içinden konuşarak", "düşünerek", "fısıldayarak", "kısık sesle", "telefonda", "ciddi" vb. YASAKTIR.
    - "text": satırın metni.
 
 Alan kuralları:
@@ -274,7 +274,7 @@ export function buildQuickSmartRPDraft(
     [
       `* ${char1} sağ elini paltosunun cebine sokarak çevreyi kısaca süzer, bakışlarını karanlık sokağın ucuna sabitler.`,
       `* Sokak lambasının cılız ışığı ıslak zemine vurmakta, etrafta hafif bir rüzgar uğultusu duyulmaktadır. (( ${char1} ))`,
-      `${char1} (kısık sesle): Saatlerdir bu anı bekliyorduk, ${topic} konusunda en ufak bir pürüz istemiyorum.`,
+      `${char1} (sessizce): Saatlerdir bu anı bekliyorduk, ${topic} konusunda en ufak bir pürüz istemiyorum.`,
       hasSecond
         ? `* ${char2} başını hafifçe sallayarak ${char1}'a doğru bir adım yaklaşır ve ceketinin yakasını düzeltir.`
         : `* ${char1} telefonunun ekranını kontrol ettikten sonra derin bir nefes verir.`,
@@ -287,7 +287,7 @@ export function buildQuickSmartRPDraft(
       `* Çantanın içerisindeki mühürlü zarflar ve şifreli bellek net bir şekilde seçilmektedir. (( ${char1} ))`,
       hasSecond
         ? `${char2}: Rakamlar konuştuğumuz gibi mi? Eksik bir şey varsa buradan çıkmadan netleştirelim.`
-        : `${char1} (düşünceli): Belgelerin tamamı burada, geriye sadece son imzayı atmak kaldı.`,
+        : `${char1}: Belgelerin tamamı burada, geriye sadece son imzayı atmak kaldı.`,
       `* ${char1} parmak uçlarıyla zarflardan birini çıkarıp masanın karşı tarafına doğru kaydırır, "İstediğin her detay bunun içinde." der.`,
       hasSecond
         ? `* ${char2} zarfı alıp ağırlığını tarttıktan sonra iç cebine yerleştirir ve memnun bir ifadeyle gülümser.`
@@ -296,7 +296,7 @@ export function buildQuickSmartRPDraft(
     [
       `* ${char1} masadan doğrulup eldivenlerini sıkılaştırır, kapıya doğru yönelmeden önce son kez arkasına bakar.`,
       hasSecond
-        ? `${char2} (ciddi): Bu geceden sonra bir süre telsizleri kapalı tutalım, ortalık durulana kadar görünmemek en iyisi.`
+        ? `${char2}: Bu geceden sonra bir süre telsizleri kapalı tutalım, ortalık durulana kadar görünmemek en iyisi.`
         : `${char1} (sessizce): Bu geceden sonra bir süre ortalıkta görünmemek en doğrusu olacak.`,
       `* ${char1} kapı kolunu kavrayıp dışarıdaki koridoru kontrol ettikten sonra sessiz adımlarla binadan ayrılır.`,
       `* Koridordaki sensörlü ışık birkaç saniye yanıp söndükten sonra tekrar karanlığa gömülür. (( ${char1} ))`,

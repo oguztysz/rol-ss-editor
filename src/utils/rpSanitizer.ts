@@ -13,43 +13,36 @@
  * Tamamen saf TypeScript'tir: DOM veya başka bir bağımlılık yoktur.
  */
 
-/** Rol içinde kullanılmasına izin verilen ses tonları. İstersen buraya ekleme yapabilirsin. */
-export const ALLOWED_TONES = [
-  'sessizce',
-  'bağırarak',
-  'fısıldayarak',
-  'kısık sesle',
-  'yüksek sesle',
-  'telefonda',
-  'telsizde',
-] as const;
+/**
+ * Rol içinde kullanılmasına izin verilen TEK ses tonları.
+ * Bunların dışındaki her şey ("içinden konuşarak", "düşünerek", "fısıldayarak" vb.) otomatik silinir.
+ */
+export const ALLOWED_TONES = ['sessizce', 'bağırarak'] as const;
 
 export type AllowedTone = (typeof ALLOWED_TONES)[number];
 
-/** AI'nın sık yazdığı eş anlamlılar -> izin verilen ton */
+/** AI'nın sık yazdığı eş anlamlılar -> izin verilen ton (yalnızca sessizce / bağırarak'a çevrilebilenler) */
 const TONE_SYNONYMS: Record<string, AllowedTone> = {
-  'alçak sesle': 'kısık sesle',
-  'düşük sesle': 'kısık sesle',
-  'kısık sesle': 'kısık sesle',
   'sessiz sesle': 'sessizce',
+  'sessizce konuşarak': 'sessizce',
   usulca: 'sessizce',
   'usulca konuşarak': 'sessizce',
-  'sessizce konuşarak': 'sessizce',
-  fısıltıyla: 'fısıldayarak',
-  'fısıltı halinde': 'fısıldayarak',
-  'bağırıp': 'bağırarak',
-  'haykırarak': 'bağırarak',
+  'alçak sesle': 'sessizce',
+  'düşük sesle': 'sessizce',
+  'kısık sesle': 'sessizce',
+  fısıldayarak: 'sessizce',
+  fısıltıyla: 'sessizce',
+  bağırıp: 'bağırarak',
+  'bağırarak konuşarak': 'bağırarak',
+  haykırarak: 'bağırarak',
   'avazı çıktığı kadar': 'bağırarak',
+  'yüksek sesle': 'bağırarak',
   'yüksek sesle bağırarak': 'bağırarak',
-  'sesini yükselterek': 'yüksek sesle',
-  'telefonla': 'telefonda',
-  'telefondan': 'telefonda',
-  'telsizle': 'telsizde',
-  'telsizden': 'telsizde',
-  'telsiz': 'telsizde',
-  radyoda: 'telsizde',
-  radyodan: 'telsizde',
+  'sesini yükselterek': 'bağırarak',
 };
+
+/** İç ses / düşünce ifadeleri: bunlar ASLA ton olarak kabul edilmez, tamamen silinir. */
+const THOUGHT_WORDS = /(içinden|iç ses|için(?:de)?n? konuş|düşün|aklından|kendi kendine|mırıldan|dalgın|düşünceli)/i;
 
 const TR = 'tr-TR';
 const LETTER = "A-Za-zÇĞİIÖŞÜçğıöşüâîûÂÎÛ";
@@ -158,8 +151,36 @@ function makeDo(body: string, name: string): string {
   return `* ${b} (( ${name} ))`;
 }
 
+/**
+ * Konuşma metninin başına sızmış "(içinden konuşarak)" gibi parantezli/köşeli ton ifadelerini temizler.
+ * İzinli bir ton (sessizce / bağırarak) varsa onu döner, diğerlerini siler.
+ */
+function stripLeadingToneTags(body: string): { tone: AllowedTone | null; body: string } {
+  let b = body.trim();
+  let tone: AllowedTone | null = null;
+  for (let i = 0; i < 4; i++) {
+    const m = b.match(/^[(\[]\s*([^)\]]{1,40}?)\s*[)\]]\s*:?\s*(.*)$/s);
+    if (!m) break;
+    // Sadece kısa "ton benzeri" etiketleri sil (gerçek konuşmayı bozma)
+    b = m[2].trim();
+    tone = tone || normalizeTone(m[1]);
+  }
+  return { tone, body: b };
+}
+
 function makeSay(name: string, tone: AllowedTone | null, body: string): string {
-  return tone ? `${name} (${tone}): ${body.trim()}` : `${name}: ${body.trim()}`;
+  const stripped = stripLeadingToneTags(body);
+  const finalTone = tone || stripped.tone;
+  const text = stripped.body || body.trim();
+  return finalTone ? `${name} (${finalTone}): ${text}` : `${name}: ${text}`;
+}
+
+/** /me ve /do satırlarındaki "(içinden konuşarak)" gibi iç ses etiketlerini siler. */
+function stripThoughtTags(text: string): string {
+  return text
+    .replace(/\(([^()]*)\)/g, (full, inner: string) => (THOUGHT_WORDS.test(inner) && inner.trim().split(/\s+/).length <= 4 ? '' : full))
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -196,7 +217,7 @@ export function buildLineFromStructured(item: StructuredRPLine, chars: string[],
     return makeSay(speaker, normalizeTone(item.tone), text);
   }
 
-  text = text.replace(/^\*+\s*/, '');
+  text = stripThoughtTags(text.replace(/^\*+\s*/, ''));
 
   if (type === 'me') {
     text = text.replace(DO_TAG_RE, '').trim();
@@ -267,9 +288,16 @@ export function sanitizeSceneLines(lines: string[], chars: string[]): string[] {
     if (info.kind === 'say') {
       const m = line.match(SAY_RE);
       if (!m) return line;
-      const speakerRaw = m[1].trim();
+      let speakerRaw = m[1].trim();
+      let toneRaw: string | null = m[2];
+      // "Arina Belov içinden konuşarak: ..." gibi parantezsiz ton sızıntısı: ismi al, kalanı ton olarak değerlendir.
+      const lead = leadingFullName(speakerRaw, names);
+      if (lead && lead.rest.trim()) {
+        speakerRaw = lead.name;
+        toneRaw = toneRaw || lead.rest.trim();
+      }
       const known = matchCharacter(speakerRaw, names);
-      const tone = normalizeTone(m[2]);
+      const tone = normalizeTone(toneRaw);
       // Bilinmeyen biri (NPC vs.) konuşuyorsa dokunma, sadece ton listesini uygula.
       return makeSay(known || speakerRaw, tone, m[3]);
     }
@@ -277,11 +305,11 @@ export function sanitizeSceneLines(lines: string[], chars: string[]): string[] {
     if (info.kind === 'do') {
       const tag = line.match(DO_TAG_RE);
       const tagName = matchCharacter(tag ? tag[1] : '', names) || (tag && tag[1].trim()) || primary;
-      return makeDo(line.replace(/^\*+\s*/, ''), tagName);
+      return makeDo(stripThoughtTags(line.replace(/^\*+\s*/, '')), tagName);
     }
 
     if (info.kind === 'me') {
-      const body = line.replace(/^\*+\s*/, '').trim();
+      const body = stripThoughtTags(line.replace(/^\*+\s*/, '').trim());
       if (!body) return line;
 
       const full = leadingFullName(body, names);
