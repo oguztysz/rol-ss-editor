@@ -39,6 +39,14 @@ const TONE_SYNONYMS: Record<string, AllowedTone> = {
   'yüksek sesle': 'bağırarak',
   'yüksek sesle bağırarak': 'bağırarak',
   'sesini yükselterek': 'bağırarak',
+  'sessiz bir sesle': 'sessizce',
+  'hafif bir sesle': 'sessizce',
+  'hafif sesle': 'sessizce',
+  'kısık bir sesle': 'sessizce',
+  'alçak bir sesle': 'sessizce',
+  'sesini alçaltarak': 'sessizce',
+  'yüksek bir sesle': 'bağırarak',
+  'bağırır gibi': 'bağırarak',
 };
 
 /** İç ses / düşünce ifadeleri: bunlar ASLA ton olarak kabul edilmez, tamamen silinir. */
@@ -171,16 +179,89 @@ function stripLeadingToneTags(body: string): { tone: AllowedTone | null; body: s
 function makeSay(name: string, tone: AllowedTone | null, body: string): string {
   const stripped = stripLeadingToneTags(body);
   const finalTone = tone || stripped.tone;
-  const text = stripped.body || body.trim();
+  // Cümle ortasına sızan "(içinden konuşarak)" gibi iç ses etiketlerini de sil.
+  const text = stripThoughtTags(stripped.body || body.trim());
   return finalTone ? `${name} (${finalTone}): ${text}` : `${name}: ${text}`;
 }
 
-/** /me ve /do satırlarındaki "(içinden konuşarak)" gibi iç ses etiketlerini siler. */
+/** Cümle içindeki "(içinden konuşarak)" / "[içinden]" gibi iç ses etiketlerini siler. */
 function stripThoughtTags(text: string): string {
   return text
-    .replace(/\(([^()]*)\)/g, (full, inner: string) => (THOUGHT_WORDS.test(inner) && inner.trim().split(/\s+/).length <= 4 ? '' : full))
+    .replace(/[(\[]([^()\[\]]*)[)\]]/g, (full, inner: string) =>
+      THOUGHT_WORDS.test(inner) && inner.trim().split(/\s+/).length <= 4 ? '' : full
+    )
     .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,!?])/g, '$1')
     .trim();
+}
+
+/**
+ * Konuşma başlığındaki (isimden sonra gelen) ton metninden SADECE izinli bir ton çıkarır.
+ * Ör: "(sessizce) (içinden konuşarak)" -> sessizce, "[içinden]" -> null, "— düşünerek" -> null
+ */
+function extractTone(toneText: string): AllowedTone | null {
+  if (!toneText) return null;
+  const pieces: string[] = [];
+  toneText.replace(/[(\[]([^()\[\]]*)[)\]]/g, (_f, inner: string) => {
+    pieces.push(inner);
+    return ' ';
+  });
+  pieces.push(toneText.replace(/[(\[][^()\[\]]*[)\]]/g, ' ').replace(/[—–-]/g, ' '));
+  for (const p of pieces) {
+    const direct = normalizeTone(p);
+    if (direct) return direct;
+    for (const q of p.split(/\s*(?:,|;|\/|&|\bve\b)\s*/i)) {
+      const t = normalizeTone(q);
+      if (t) return t;
+    }
+  }
+  return null;
+}
+
+const COLOR_PREFIX_RE = /^((?:\{[0-9A-Fa-f]{6}\}\s*)*)/;
+
+/**
+ * Bir konuşma satırını ("İsim (ton): metin" ve bozuk varyasyonları) güvenli biçimde yeniden kurar.
+ * Satır konuşma satırı değilse null döner. Çıktıda ton ya yoktur ya da sessizce / bağırarak'tır.
+ */
+function rebuildSayLine(line: string, chars: string[]): string | null {
+  const t = line.trim();
+  const idx = t.indexOf(':');
+  if (idx <= 0) return null;
+  const header = t.slice(0, idx).trim();
+  const rest = t.slice(idx + 1).trim();
+  if (!rest || header.length > 90 || /[!?"“”]/.test(header)) return null;
+  if (!new RegExp('^[' + LETTER + ']').test(header)) return null;
+
+  let speaker: string;
+  let toneText: string;
+
+  const full = leadingFullName(header, chars);
+  if (full) {
+    speaker = full.name;
+    toneText = full.rest;
+  } else {
+    const m = header.match(new RegExp('^([' + LETTER + "][" + LETTER + " .'-]*?)\\s*(?=[(\\[]|\\s[—–-]\\s|$)"));
+    if (!m) return null;
+    let rawName = m[1].trim();
+    toneText = header.slice(m[0].length);
+    const known = matchCharacter(rawName, chars);
+    if (known) {
+      rawName = known;
+    } else {
+      // Parantezsiz sızıntı: "Memur içinden konuşarak: ..." -> ismi kes
+      const th = rawName.match(THOUGHT_WORDS);
+      if (th && th.index !== undefined && th.index > 0) {
+        toneText = rawName.slice(th.index) + ' ' + toneText;
+        rawName = rawName.slice(0, th.index).trim();
+      }
+    }
+    speaker = rawName;
+  }
+  if (!speaker) return null;
+  if (!full && !/[(\[—–-]/.test(header) && !matchCharacter(speaker, chars) && header.split(/\s+/).length > 4) return null;
+
+  return makeSay(speaker, extractTone(toneText), rest);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -214,7 +295,7 @@ export function buildLineFromStructured(item: StructuredRPLine, chars: string[],
     const dup = text.match(new RegExp('^([' + LETTER + "][" + LETTER + " .'-]{0,60}?)\\s*(?:\\([^)]*\\))?\\s*:\\s*(.+)$"));
     if (dup && (matchCharacter(dup[1], chars) || norm(dup[1]) === norm(speaker))) text = dup[2];
     text = stripWrappingQuotes(text);
-    return makeSay(speaker, normalizeTone(item.tone), text);
+    return makeSay(speaker, extractTone(String(item.tone ?? "")), text);
   }
 
   text = stripThoughtTags(text.replace(/^\*+\s*/, ''));
@@ -238,10 +319,6 @@ export function buildLineFromStructured(item: StructuredRPLine, chars: string[],
 /*  2) Düz metin satırları (yedek yol / eski format / elle düzenleme)         */
 /* -------------------------------------------------------------------------- */
 
-const SAY_RE = new RegExp(
-  '^([' + LETTER + '][' + LETTER + " .'-]{0,60}?)\\s*(?:\\(([^)]*)\\))?\\s*:\\s*(.+)$"
-);
-
 interface LineInfo {
   kind: 'me' | 'do' | 'say' | 'other';
   speaker: string | null;
@@ -254,8 +331,11 @@ function classify(line: string, chars: string[]): LineInfo {
     if (DO_TAG_RE.test(t)) return { kind: 'do', speaker: null };
     return { kind: 'me', speaker: null };
   }
-  const m = t.match(SAY_RE);
-  if (m) return { kind: 'say', speaker: matchCharacter(m[1], chars) };
+  const rebuilt = rebuildSayLine(t, chars);
+  if (rebuilt !== null) {
+    const name = rebuilt.slice(0, rebuilt.indexOf(':')).replace(/\s*\([^)]*\)\s*$/, '');
+    return { kind: 'say', speaker: matchCharacter(name, chars) };
+  }
   return { kind: 'other', speaker: null };
 }
 
@@ -268,12 +348,18 @@ export function sanitizeSceneLines(lines: string[], chars: string[]): string[] {
   const names = chars.length > 0 ? chars : [];
   const primary = names[0] || 'Karakter';
   const cleaned = lines.map((l) => String(l ?? '').trim()).filter((l) => l.length > 0);
-  const infos = cleaned.map((l) => classify(l, names));
+
+  // Renk kodu önekini (varsa) ayır, kuralları gövdeye uygula, sonra geri ekle.
+  const split = cleaned.map((l) => {
+    const prefix = (l.match(COLOR_PREFIX_RE) || [''])[0];
+    return { prefix, text: l.slice(prefix.length).trim() };
+  });
+  const infos = split.map((s) => classify(s.text, names));
 
   // Nameless /me için: sıradaki (yoksa önceki) konuşmacıyı tahmin et.
   const guessSpeaker = (i: number): string => {
     if (names.length <= 1) return primary;
-    for (let j = i + 1; j < cleaned.length; j++) {
+    for (let j = i + 1; j < split.length; j++) {
       if (infos[j].kind === 'say' && infos[j].speaker) return infos[j].speaker as string;
     }
     for (let j = i - 1; j >= 0; j--) {
@@ -282,59 +368,77 @@ export function sanitizeSceneLines(lines: string[], chars: string[]): string[] {
     return primary;
   };
 
-  return cleaned.map((line, i) => {
-    const info = infos[i];
+  return split.map(({ prefix, text: line }, i) => prefix + fixLine(line, infos[i], i, names, primary, guessSpeaker));
+}
 
-    if (info.kind === 'say') {
-      const m = line.match(SAY_RE);
-      if (!m) return line;
-      let speakerRaw = m[1].trim();
-      let toneRaw: string | null = m[2];
-      // "Arina Belov içinden konuşarak: ..." gibi parantezsiz ton sızıntısı: ismi al, kalanı ton olarak değerlendir.
-      const lead = leadingFullName(speakerRaw, names);
-      if (lead && lead.rest.trim()) {
-        speakerRaw = lead.name;
-        toneRaw = toneRaw || lead.rest.trim();
-      }
-      const known = matchCharacter(speakerRaw, names);
-      const tone = normalizeTone(toneRaw);
-      // Bilinmeyen biri (NPC vs.) konuşuyorsa dokunma, sadece ton listesini uygula.
-      return makeSay(known || speakerRaw, tone, m[3]);
-    }
+function fixLine(
+  line: string,
+  info: LineInfo,
+  i: number,
+  names: string[],
+  primary: string,
+  guessSpeaker: (i: number) => string
+): string {
+  if (info.kind === 'say') {
+    return rebuildSayLine(line, names) ?? line;
+  }
 
-    if (info.kind === 'do') {
-      const tag = line.match(DO_TAG_RE);
-      const tagName = matchCharacter(tag ? tag[1] : '', names) || (tag && tag[1].trim()) || primary;
-      return makeDo(stripThoughtTags(line.replace(/^\*+\s*/, '')), tagName);
-    }
+  if (info.kind === 'do') {
+    const tag = line.match(DO_TAG_RE);
+    const tagName = matchCharacter(tag ? tag[1] : '', names) || (tag && tag[1].trim()) || primary;
+    return makeDo(stripThoughtTags(line.replace(/^\*+\s*/, '')), tagName);
+  }
 
-    if (info.kind === 'me') {
-      const body = stripThoughtTags(line.replace(/^\*+\s*/, '').trim());
-      if (!body) return line;
+  if (info.kind === 'me') {
+    const body = stripThoughtTags(line.replace(/^\*+\s*/, '').trim());
+    if (!body) return line;
 
-      const full = leadingFullName(body, names);
-      if (full) return makeMe(full.name, full.rest);
+    const full = leadingFullName(body, names);
+    if (full) return makeMe(full.name, full.rest);
 
-      const part = leadingPartialName(body, names);
-      if (part) return makeMe(part.name, part.rest);
+    const part = leadingPartialName(body, names);
+    if (part) return makeMe(part.name, part.rest);
 
-      // "Arina'nın ..." gibi iyelik ekli kullanım: isim zaten var, olduğu gibi bırak.
-      if (names.some((c) => new RegExp('^' + escapeRegExp(norm(c).split(' ')[0]) + "['’]", 'i').test(norm(body)))) {
-        return `* ${body}`;
-      }
-
-      const first = body.charAt(0);
-      const startsLower = first === lower(first) && first !== first.toLocaleUpperCase(TR);
-
-      // Küçük harfle başlıyorsa: AI karakter adını silmiş -> geri ekle.
-      if (startsLower) return makeMe(guessSpeaker(i), body);
-
-      // Büyük harfle başlıyor, isim geçmiyor: büyük ihtimalle (( )) etiketi unutulmuş bir /do.
-      if (!mentionsAnyName(body, names)) return makeDo(body, guessSpeaker(i));
-
+    // "Arina'nın ..." gibi iyelik ekli kullanım: isim zaten var, olduğu gibi bırak.
+    if (names.some((c) => new RegExp('^' + escapeRegExp(norm(c).split(' ')[0]) + "['’]", 'i').test(norm(body)))) {
       return `* ${body}`;
     }
 
-    return line;
-  });
+    const first = body.charAt(0);
+    const startsLower = first === lower(first) && first !== first.toLocaleUpperCase(TR);
+
+    // Küçük harfle başlıyorsa: AI karakter adını silmiş -> geri ekle.
+    if (startsLower) return makeMe(guessSpeaker(i), body);
+
+    // Büyük harfle başlıyor, isim geçmiyor: büyük ihtimalle (( )) etiketi unutulmuş bir /do.
+    if (!mentionsAnyName(body, names)) return makeDo(body, guessSpeaker(i));
+
+    return `* ${body}`;
+  }
+
+  return line;
+}
+
+/**
+ * Elle yazılmış / yapıştırılmış ham metin için HAFİF temizlik: yalnızca ton kuralını uygular.
+ * (Satır ekleme/isim ekleme gibi yeniden yazım yapmaz.)
+ *  - Konuşma satırlarında sadece "sessizce" ve "bağırarak" tonları kalır.
+ *  - /me ve /do satırlarındaki "(içinden konuşarak)" gibi etiketler silinir.
+ */
+export function enforceToneRulesOnText(rawText: string, chars: string[]): string {
+  return rawText
+    .split('\n')
+    .map((original) => {
+      const prefix = (original.match(COLOR_PREFIX_RE) || [''])[0];
+      const line = original.slice(prefix.length).trim();
+      if (!line) return original;
+      if (line.startsWith('**')) return original;
+      if (line.startsWith('*')) {
+        const cleaned = stripThoughtTags(line);
+        return cleaned === line ? original : prefix + cleaned;
+      }
+      const rebuilt = rebuildSayLine(line, chars);
+      return rebuilt === null ? original : prefix + rebuilt;
+    })
+    .join('\n');
 }

@@ -45,6 +45,7 @@ import {
   buildQuickSmartRPDraft,
   generateRPScenesWithGemini,
 } from './utils/geminiAi';
+import { enforceToneRulesOnText, parseCharacterNames } from './utils/rpSanitizer';
 
 function getSavedItem(key: string, fallback = ''): string {
   try {
@@ -2159,6 +2160,21 @@ export function App() {
                         placeholder="SAMP / GTA Chatlog metni yapıştırın veya AI ile otomatik yazdırın..."
                         value={block.rawText}
                         onChange={(e) => updateBlockRawText(block.id, e.target.value)}
+                        onBlur={(e) => {
+                          // Yazı alanından çıkınca: izin verilmeyen tonları ("içinden konuşarak" vb.) temizle.
+                          const original = e.target.value;
+                          const fixed = enforceToneRulesOnText(
+                            original,
+                            parseCharacterNames(aiSettings.charNames)
+                          );
+                          if (fixed !== original) {
+                            updateBlockRawText(block.id, fixed);
+                            addToast(
+                              'İzin verilmeyen ses tonları temizlendi. Sadece "sessizce" ve "bağırarak" kullanılabilir.',
+                              'info'
+                            );
+                          }
+                        }}
                       />
 
                       <div className="chat-block-actions-row">

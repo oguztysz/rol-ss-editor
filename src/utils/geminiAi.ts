@@ -139,7 +139,7 @@ ${interactionRule}
 3. Her satırı AŞAĞIDAKİ ALANLARA sahip bir JSON nesnesi olarak ver. Satırın son halini (yıldız, isim, parantez, iki nokta) SEN KURMA, sistem otomatik kuracak:
    - "type": "me" | "do" | "say"
    - "speaker": satırı yazan karakterin adı. SADECE yukarıdaki karakter listesinden birebir biri olmalı.
-   - "tone": sadece type "say" için kullanılır. SADECE şu iki değerden biri olabilir: ${toneList}. Normal konuşma ise null yaz (çoğu satır null olmalı). BAŞKA HİÇBİR ton yazma: "içinden konuşarak", "düşünerek", "fısıldayarak", "kısık sesle", "telefonda", "ciddi" vb. YASAKTIR.
+   - "tone": sadece type "say" için kullanılır. SADECE şu iki değerden biri olabilir: ${toneList}. Normal konuşma ise null yaz (çoğu satır null olmalı). BAŞKA HİÇBİR ton yazma: "içinden konuşarak", "düşünerek", "sakin bir sesle", "hafif bir sesle", "fısıldayarak", "kısık sesle", "telefonda", "ciddi", "gülerek" vb. YASAKTIR. Konuşma metninin içine de parantezli ton/etiket yazma.
    - "text": satırın metni.
 
 Alan kuralları:
